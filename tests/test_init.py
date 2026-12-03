@@ -133,8 +133,9 @@ async def test_cells_and_probes_disabled_by_default(
         assert hass.states.get(entry.entity_id) is None
     assert registry.async_get(f"sensor.{E}_cell_70_voltage") is not None
     assert registry.async_get(f"sensor.{E}_temperature_8") is not None
-    # 27 summary sensors, Wi-Fi signal, 70 cells, 8 probes, 1 problem sensor.
-    assert len(entries) == 27 + 1 + 70 + 8 + 1
+    # 27 summary sensors, Wi-Fi signal, 70 cells, 8 probes, 1 problem sensor,
+    # energy charged and discharged.
+    assert len(entries) == 27 + 1 + 70 + 8 + 1 + 2
 
 
 async def test_problem_sensor_off(

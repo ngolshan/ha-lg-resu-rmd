@@ -5,6 +5,11 @@ its own. It only ever issues GETs of four pages the RMD's own web UI reads for
 display (/getbmsdata, /getbmsinfo, /getversion, /showapinfo); the RMD's write
 and action endpoints (/factory, /rst, /setbmsmode, /dcdccmd, /cantx, /scanap,
 ...) are never called.
+
+Newer RMD firmware (seen on 4.3.0) answers every page with HTTP 401 until a
+session is opened with POST /loginpwd, the same login its web UI uses. When
+credentials are configured, the client logs in on a 401 and retries once. That
+login is the only POST it sends; it changes nothing on the pack.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from dataclasses import dataclass
 import html
 import json
 import re
+from urllib.parse import urlencode
 
 import aiohttp
 
@@ -24,6 +30,8 @@ PATH_VERSION = "/getversion"
 # The station link: SSID, BSSID, channel and RSSI of the AP the RMD joined.
 PATH_WIFI = "/showapinfo"
 READ_ONLY_PATHS = frozenset({PATH_BMS_DATA, PATH_BMS_INFO, PATH_VERSION, PATH_WIFI})
+# Opens a session on firmware that requires one; the only POST ever sent.
+PATH_LOGIN = "/loginpwd"
 
 # Pack 2 has taken up to 9 s to answer over Wi-Fi when it does answer.
 DEFAULT_TIMEOUT = 15
@@ -66,6 +74,10 @@ class RmdConnectionError(RmdError):
 
 class RmdResponseError(RmdError):
     """The RMD answered, but not with the expected page."""
+
+
+class RmdAuthError(RmdError):
+    """The RMD requires a login, or rejected the configured one."""
 
 
 @dataclass(frozen=True)
@@ -254,6 +266,10 @@ class RmdClient:
 
     The RMD appears to serve one client at a time, so every request to it goes
     through one lock and asks the server to close the connection afterwards.
+
+    With ``username``/``password`` set, a 401 triggers one login and one retry,
+    all under the same lock. The session needs a cookie jar that accepts
+    cookies from an IP address (``aiohttp.CookieJar(unsafe=True)``).
     """
 
     def __init__(
@@ -261,29 +277,90 @@ class RmdClient:
         session: aiohttp.ClientSession,
         host: str,
         timeout: float = DEFAULT_TIMEOUT,
+        username: str | None = None,
+        password: str | None = None,
     ) -> None:
         self._session = session
         self.host = host
         self._timeout = aiohttp.ClientTimeout(total=timeout)
         self._lock = asyncio.Lock()
         self._required: frozenset[str] = frozenset()
+        self._username = username
+        self._password = password
+
+    @property
+    def session(self) -> aiohttp.ClientSession:
+        return self._session
+
+    @property
+    def has_credentials(self) -> bool:
+        return bool(self._password)
 
     async def _get(self, path: str) -> str:
         if path not in READ_ONLY_PATHS:
             raise ValueError(f"{path} is not a read-only RMD page")
-        url = f"http://{self.host}{path}"
         async with self._lock:
-            try:
-                async with self._session.get(
-                    url, timeout=self._timeout, headers={"Connection": "close"}
-                ) as resp:
-                    if resp.status != 200:
-                        raise RmdResponseError(f"{url} returned HTTP {resp.status}")
-                    body = await resp.read()
-            except (aiohttp.ClientError, TimeoutError) as err:
-                raise RmdConnectionError(f"{url}: {err!r}") from err
+            status, body = await self._request_get(path)
+            if status == 401:
+                if not self.has_credentials:
+                    raise RmdAuthError(f"{path}: this RMD requires a login")
+                await self._login()
+                status, body = await self._request_get(path)
+                if status == 401:
+                    raise RmdAuthError(f"{path}: still 401 right after logging in")
+            if status != 200:
+                raise RmdResponseError(
+                    f"http://{self.host}{path} returned HTTP {status}"
+                )
         # A few /getbmsinfo fields hold raw non-UTF-8 bytes.
         return body.decode("utf-8", errors="replace")
+
+    async def _request_get(self, path: str) -> tuple[int, bytes]:
+        url = f"http://{self.host}{path}"
+        try:
+            async with self._session.get(
+                url, timeout=self._timeout, headers={"Connection": "close"}
+            ) as resp:
+                return resp.status, await resp.read()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise RmdConnectionError(f"{url}: {err!r}") from err
+
+    async def _login(self) -> None:
+        """POST /loginpwd as the RMD's web UI does; the reply sets RMDSESSION.
+
+        The web UI sends a form-encoded body with a JSON content type; the
+        username is lower-cased. A reply with "state" other than 0 is a
+        rejection (wrong password, or locked out after repeated failures).
+        """
+        url = f"http://{self.host}{PATH_LOGIN}"
+        body = urlencode(
+            {"user": (self._username or "").lower(), "pwd": self._password}
+        )
+        try:
+            async with self._session.post(
+                url,
+                data=body,
+                timeout=self._timeout,
+                headers={"Content-Type": "application/json", "Connection": "close"},
+            ) as resp:
+                text = (await resp.read()).decode("utf-8", errors="replace")
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise RmdConnectionError(f"{url}: {err!r}") from err
+        try:
+            reply = json.loads(text)
+        except ValueError as err:
+            # Garbled, not a rejection: don't treat it as a bad password.
+            raise RmdResponseError(
+                f"{PATH_LOGIN} reply is not JSON: {text[:80]!r}"
+            ) from err
+        if not isinstance(reply, dict):
+            raise RmdResponseError(f"{PATH_LOGIN} returned {text[:80]!r}")
+        if reply.get("state") != 0:
+            raise RmdAuthError(
+                f"login rejected (state {reply.get('state')}): {reply.get('StateStr') or ''}".rstrip(
+                    ": "
+                )
+            )
 
     async def async_get_bms_data(self) -> dict[str, str]:
         """One GET of /getbmsdata, parsed."""

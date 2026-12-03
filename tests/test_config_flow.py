@@ -152,7 +152,11 @@ async def test_options_flow_sets_interval(
     )
     await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert setup_entry.options == {CONF_SCAN_INTERVAL: 120}
+    assert setup_entry.options == {
+        CONF_SCAN_INTERVAL: 120,
+        "linked_soc_entity": "",
+        "auto_detect": True,
+    }
     # The entry reloads, so the new coordinator polls at the new interval.
     assert setup_entry.runtime_data is not coordinator
     assert setup_entry.runtime_data.update_interval.total_seconds() == 120

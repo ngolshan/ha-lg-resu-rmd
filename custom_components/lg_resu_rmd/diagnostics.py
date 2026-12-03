@@ -12,6 +12,8 @@ from .coordinator import RmdConfigEntry
 
 # Identify the owner's pack or network if a download is shared in an issue.
 TO_REDACT = {
+    "password",
+    "username",
     "BMS Serial Number",
     "Pack Serial Number",
     "Pack Part Number",

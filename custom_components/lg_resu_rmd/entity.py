@@ -2,11 +2,36 @@
 
 from __future__ import annotations
 
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, MANUFACTURER
+from .const import DOMAIN, MANUFACTURER, linked_entity
 from .coordinator import RmdCoordinator
+
+# HA 2026.9 added DeviceInfo `via_device_id` (a device registry id) and
+# deprecated `via_device` (an identifier tuple), which goes in 2027.8.
+_HAS_VIA_DEVICE_ID = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 9)
+
+
+def _via_device(coordinator: RmdCoordinator) -> dict:
+    """DeviceInfo keys nesting the pack under its linked inverter's device."""
+    entity_id = linked_entity(coordinator.config_entry)
+    if not entity_id:
+        return {}
+    hass = coordinator.hass
+    ent = er.async_get(hass).async_get(entity_id)
+    if ent is None or ent.device_id is None:
+        return {}
+    device = dr.async_get(hass).async_get(ent.device_id)
+    if device is None:
+        return {}
+    if _HAS_VIA_DEVICE_ID:
+        return {"via_device_id": device.id}
+    if not device.identifiers:
+        return {}
+    return {"via_device": next(iter(device.identifiers))}
 
 
 class RmdEntity(CoordinatorEntity[RmdCoordinator]):
@@ -33,4 +58,5 @@ class RmdEntity(CoordinatorEntity[RmdCoordinator]):
             sw_version=", ".join(v for v in versions if v) or None,
             hw_version=info.bms_hw_version,
             configuration_url=f"http://{coordinator.client.host}/",
+            **_via_device(coordinator),
         )

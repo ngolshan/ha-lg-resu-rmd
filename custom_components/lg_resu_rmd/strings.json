@@ -18,27 +18,54 @@
         "data": {
           "host": "IP address"
         }
+      },
+      "credentials": {
+        "title": "Log in to the RMD",
+        "description": "The RMD at {host} requires a login (newer RMD firmware, e.g. 4.3.0). Use the same account as its web page; the integration only reads.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        },
+        "data_description": {
+          "username": "Usually installer (accounts are user, installer and admin).",
+          "password": "The RMD web page password. After several wrong attempts the RMD locks out for a few minutes."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Log in to the RMD again",
+        "description": "The RMD of {name} asks for a login, or rejected the saved one. Enter the current username and password. If it locked out after wrong attempts, wait a few minutes first.",
+        "data": {
+          "username": "Username",
+          "password": "Password"
+        }
       }
     },
     "error": {
       "cannot_connect": "Could not reach the RMD (timed out or refused).",
-      "invalid_response": "The address answered, but not with the RMD's BMS pages."
+      "invalid_response": "The address answered, but not with the RMD's BMS pages.",
+      "invalid_auth": "The RMD rejected the login. Check the username and password, or wait a few minutes if it locked out.",
+      "auth_required": "This RMD requires a login. Use re-authenticate on the entry to add one."
     },
     "abort": {
       "already_configured": "This pack is already configured.",
       "reconfigure_successful": "IP address updated.",
-      "wrong_pack": "That address belongs to a different pack."
+      "wrong_pack": "That address belongs to a different pack.",
+      "reauth_successful": "Login updated."
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "Polling",
+        "title": "Options",
         "data": {
-          "scan_interval": "Poll interval"
+          "scan_interval": "Poll interval",
+          "linked_soc_entity": "Inverter battery SoC sensor",
+          "auto_detect": "Detect the inverter automatically"
         },
         "data_description": {
-          "scan_interval": "Seconds between reads of /getbmsdata (default 300)."
+          "scan_interval": "Seconds between reads of /getbmsdata (default 300).",
+          "linked_soc_entity": "The inverter's battery state-of-charge sensor. The pack is shown under that inverter's device. Works with any inverter integration.",
+          "auto_detect": "While no sensor is set, find it by watching which battery SoC sensor tracks this pack's SoC over time. Turn off to keep exactly what is set here, including nothing."
         }
       }
     }
@@ -134,6 +161,12 @@
       },
       "wifi_signal": {
         "name": "Wi-Fi signal"
+      },
+      "energy_charged": {
+        "name": "Energy charged"
+      },
+      "energy_discharged": {
+        "name": "Energy discharged"
       }
     },
     "binary_sensor": {

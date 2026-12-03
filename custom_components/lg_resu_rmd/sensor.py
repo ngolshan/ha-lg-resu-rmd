@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -22,9 +24,10 @@ from homeassistant.const import (
     UnitOfPower,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.typing import StateType
+from homeassistant.util import dt as dt_util
 
 from .coordinator import RmdConfigEntry, RmdCoordinator
 from .entity import RmdEntity
@@ -246,7 +249,12 @@ async def async_setup_entry(
         *(_probe_sensor(n) for n in probe_numbers(coordinator.data)),
     ]
     async_add_entities(
-        [*(RmdSensor(coordinator, d) for d in descriptions), RmdWifiSensor(coordinator)]
+        [
+            *(RmdSensor(coordinator, d) for d in descriptions),
+            RmdWifiSensor(coordinator),
+            RmdEnergySensor(coordinator, charging=True),
+            RmdEnergySensor(coordinator, charging=False),
+        ]
     )
 
 
@@ -300,3 +308,67 @@ class RmdWifiSensor(RmdEntity, SensorEntity):
         if wifi is None or not wifi.connected:
             return {}
         return {"ssid": wifi.ssid, "bssid": wifi.bssid, "channel": wifi.channel}
+
+
+class RmdEnergySensor(RmdEntity, RestoreSensor):
+    """Energy charged into / discharged from the pack, for the Energy dashboard.
+
+    The RMD has no charge-energy counter, and LifeTimeDischargeEnergy only
+    moves when the RMD saves its warranty record, so both directions are
+    integrated here from the pack power (SumSerialCellVoltage x Current), as
+    the trapezoid between two consecutive good polls. Nothing is credited
+    across a failed poll, a restart or a gap longer than three poll intervals:
+    with no samples in between, any figure would be a guess, and a guess
+    becomes a permanent step in the Energy dashboard.
+    """
+
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    _attr_suggested_display_precision = 3
+
+    def __init__(self, coordinator: RmdCoordinator, charging: bool) -> None:
+        key = "energy_charged" if charging else "energy_discharged"
+        super().__init__(coordinator, key)
+        self._attr_translation_key = key
+        self._charging = charging
+        self._total = 0.0
+        self._last: tuple[datetime, float] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (last := await self.async_get_last_sensor_data()) is not None:
+            try:
+                self._total = max(float(last.native_value or 0), 0.0)
+            except TypeError, ValueError:
+                self._total = 0.0
+
+    def _max_gap(self) -> timedelta:
+        interval = self.coordinator.update_interval or timedelta(minutes=5)
+        return interval * 3
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        power = (
+            pack_power(self.coordinator.data)
+            if self.coordinator.last_update_success and self.coordinator.data
+            else None
+        )
+        if power is None:
+            self._last = None  # break the chain; don't credit the gap
+        else:
+            now = dt_util.utcnow()
+            watts = max(power, 0.0) if self._charging else max(-power, 0.0)
+            if self._last is not None:
+                then, last_watts = self._last
+                gap = now - then
+                if timedelta(0) < gap <= self._max_gap():
+                    self._total += (
+                        (watts + last_watts) / 2 * gap.total_seconds() / 3_600_000
+                    )
+            self._last = (now, watts)
+        super()._handle_coordinator_update()
+
+    @property
+    def native_value(self) -> float:
+        return round(self._total, 4)

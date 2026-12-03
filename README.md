@@ -12,6 +12,9 @@ Tested against two RESU16H Prime packs (BMS app 0x02060304, RMD 4.2.1, DC-DC FW 
 - **Each poll is one `GET /getbmsdata` per pack,** fed to every entity through a DataUpdateCoordinator, then one small `GET /showapinfo` for the Wi-Fi signal. A failed Wi-Fi read only makes the Wi-Fi signal sensor unavailable. The device info comes from `/getbmsinfo` and `/getversion`, read once at setup.
 - **Poll interval** is set in *Configure* (the options flow): 30–3600 s, default 300 s.
 - **Strictly read-only.** The client refuses any path except `/getbmsdata`, `/getbmsinfo`, `/getversion` and `/showapinfo`, all pages the RMD's own web UI reads for display. It never calls the RMD's write or action endpoints (`/factory`, `/rst`, `/setbmsmode`, `/dcdccmd`, `/cantx`, `/clearSVDF`, ...), nor `/scanap`, which starts a Wi-Fi scan.
+- **Login when the firmware requires it.** Newer RMD firmware (seen on 4.3.0) answers every page with HTTP 401 until a session is opened with `POST /loginpwd`, the web UI's own login. Setup then asks for the web page's username and password; on a 401 the client logs in once and retries. That login is the only POST it ever sends. A rejected login is not retried (repeated failures lock the RMD out for a few minutes); Home Assistant asks you to re-authenticate instead. Packs on older firmware (seen on 4.1.4 and 4.2.1) need no login.
+- **Energy charged / discharged** for the Energy dashboard's battery section. The RMD has no charge counter and `LifeTimeDischargeEnergy` doesn't move live, so both are integrated from pack power between consecutive good polls. Nothing is credited across a failed poll, a restart or a gap longer than three poll intervals, so an outage leaves the totals slightly low instead of adding a guessed step.
+- **Linked to its inverter, any brand.** A pack and the hybrid inverter it's wired to report the same state of charge. While no link is set, the integration watches which battery-SoC sensor in Home Assistant tracks the pack's SoC over time and nests the pack's device under that sensor's device. It decides only after the SoC has moved at least 2 % and exactly one sensor has tracked it, so sibling packs that sit at a near-identical SoC for hours aren't confused. Readings are compared at each sensor's own report time, so slow-polling inverter integrations and whole-percent SoC sensors work. Sensors on devices with a location tracker (phones, cars) and the packs' own sensors are ignored. Set, change or clear the link in *Configure*; turn *Detect the inverter automatically* off to keep exactly what you set.
 
 ### Sensors
 
@@ -33,6 +36,7 @@ Tested against two RESU16H Prime packs (BMS app 0x02060304, RMD 4.2.1, DC-DC FW 
 | DC-DC temperature | `Temperature` | not the same field as `Temperature[n]`; diagnostic |
 | Shutdown reason | `ShutdownReason` | hex word as printed; diagnostic |
 | Wi-Fi signal | `/showapinfo` `rssi` | dBm; SSID, BSSID and channel as attributes; diagnostic. Unavailable when the RMD isn't on Wi-Fi (empty SSID, e.g. on Ethernet) |
+| Energy charged / discharged | integrated from Power | kWh, total increasing; for the Energy dashboard |
 | Cell 1–70 voltage | `Cell[n]Voltage` | **disabled by default** |
 | Temperature 1–8 | `Temperature[n]` | **disabled by default** |
 
@@ -69,6 +73,10 @@ Copy `custom_components/lg_resu_rmd` from the [latest release](https://github.co
 [![Start setting up this integration in your Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=lg_resu_rmd)
 
 Or go to *Settings → Devices & services → Add integration → LG RESU Prime RMD*. Add each pack by its RMD IP and give it a name. The entity IDs follow the name; for example, "LG RESU16H 1" gives `sensor.lg_resu16h_1_soc`.
+
+If the RMD's firmware requires a login, a second step asks for the username (usually `installer`) and password of its web page.
+
+For the Energy dashboard, add each pack under *Settings → Energy → Battery systems* with its **Energy charged** and **Energy discharged** sensors.
 
 ## Development
 
